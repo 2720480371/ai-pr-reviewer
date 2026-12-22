@@ -1,14 +1,14 @@
-name: "AI PR Code Reviewer (Gemini & OpenAI Compatible)"
-description: "零第三方依赖的 AI 自动 PR 代码审查 Action，支持增量审查、/review 指令与一键采纳行内 suggestion。"
-author: "AI PR Reviewer"
+name: "AI PR Code Reviewer (Poteto Adversarial Edition)"
+description: "融合 Poteto 信任倒金字塔的零依赖 AI PR 审查 Action：确定性护栏先行、对抗式实锤推演、增量审查与一键采纳 suggestion。"
+author: "2720480371"
 
 branding:
-  icon: "check-circle"
+  icon: "shield"
   color: "blue"
 
 inputs:
   github_token:
-    description: "GitHub Token（用于读取 PR Diff 与发表审查评论）"
+    description: "GitHub Token（用于读取 PR Diff、配置与发表审查评论）"
     required: true
     default: ${{ github.token }}
   ai_provider:
@@ -28,21 +28,25 @@ inputs:
     required: false
     default: ""
   openai_api_key:
-    description: "OpenAI 或兼容接口（DeepSeek / OpenRouter 等）API Key"
+    description: "OpenAI 或兼容接口（NewAPI / Sub2API / DeepSeek / OpenRouter 等）API Key"
     required: false
     default: ""
   openai_base_url:
-    description: "OpenAI 兼容接口 Base URL（例如 https://api.deepseek.com/v1）"
+    description: "OpenAI 兼容接口 Base URL（例如自建 NewAPI/Sub2API 地址或 https://api.deepseek.com/v1）"
     required: false
     default: ""
   openai_model:
-    description: "OpenAI 兼容模型名称（例如 gpt-4.1, deepseek-chat）"
+    description: "OpenAI 兼容模型名称（例如 gpt-4.1, claude-sonnet-4-5, deepseek-chat）"
     required: false
     default: ""
-  config_path:
-    description: "调用方仓库中的自定义 TOML 配置文件路径（若不存在则使用内置默认配置）"
+  repo_config_path:
+    description: "调用方仓库内的覆盖配置文件路径（无需 checkout 亦可自动通过 GitHub API 读取）"
     required: false
-    default: ".github/ai-reviewer/config.toml"
+    default: ".github/ai-reviewer.toml"
+  verify_command:
+    description: "（可选）在已 checkout 源码的工作流中执行的确定性自检命令，如 'go vet ./...' 或 'pytest -q'"
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -52,7 +56,7 @@ runs:
       with:
         python-version: "3.12"
 
-    - name: Run AI PR Reviewer
+    - name: Run Poteto AI PR Reviewer
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github_token }}
@@ -63,11 +67,9 @@ runs:
         OPENAI_API_KEY: ${{ inputs.openai_api_key }}
         OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         OPENAI_MODEL: ${{ inputs.openai_model }}
-        INPUT_CONFIG_PATH: ${{ inputs.config_path }}
-        ACTION_DEFAULT_CONFIG: ${{ github.action_path }}/.github/ai-reviewer/config.toml
+        VERIFY_COMMAND: ${{ inputs.verify_command }}
+        REPO_CONFIG_PATH: ${{ inputs.repo_config_path }}
       run: |
-        CONFIG_FILE="$ACTION_DEFAULT_CONFIG"
-        if [ -n "$INPUT_CONFIG_PATH" ] && [ -f "$INPUT_CONFIG_PATH" ]; then
-          CONFIG_FILE="$INPUT_CONFIG_PATH"
-        fi
-        python3 "${{ github.action_path }}/.github/ai-reviewer/reviewer.py" --config "$CONFIG_FILE"
+        python3 "${{ github.action_path }}/.github/ai-reviewer/reviewer.py" \
+          --config "${{ github.action_path }}/.github/ai-reviewer/config.toml" \
+          --repo-config "$REPO_CONFIG_PATH"

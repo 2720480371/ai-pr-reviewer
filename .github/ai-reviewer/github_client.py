@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from typing import Any
@@ -55,7 +56,7 @@ class GitHubClient:
             "Accept": accept,
             "Authorization": f"Bearer {self.token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "ai-pr-reviewer/1.0",
+            "User-Agent": "ai-pr-reviewer/2.0",
         }
         if data is not None:
             headers["Content-Type"] = "application/json"
@@ -107,6 +108,27 @@ class GitHubClient:
         h = urllib.parse.quote(head_sha, safe="")
         return self._request("GET", f"/repos/{self.repo}/compare/{b}...{h}")
 
+    def get_file_text(self, filepath: str, ref: str | None = None) -> str | None:
+        """Fetch a UTF-8 file (e.g. `.github/ai-reviewer.toml`) from the repo via Contents API."""
+        clean_path = filepath.lstrip("/")
+        encoded_path = "/".join(urllib.parse.quote(seg, safe="") for seg in clean_path.split("/"))
+        url_path = f"/repos/{self.repo}/contents/{encoded_path}"
+        if ref:
+            url_path += f"?ref={urllib.parse.quote(ref, safe='')}"
+        try:
+            data = self._request("GET", url_path)
+        except GitHubAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        if not isinstance(data, dict) or data.get("encoding") != "base64":
+            return None
+        raw_b64 = str(data.get("content") or "")
+        try:
+            return base64.b64decode(raw_b64).decode("utf-8")
+        except Exception:
+            return None
+
     def list_issue_comments(self, pr_number: int) -> list[dict[str, Any]]:
         return self._paginate(f"/repos/{self.repo}/issues/{pr_number}/comments", max_pages=10)
 
@@ -154,5 +176,4 @@ class GitHubClient:
                 payload={"content": reaction},
             )
         except GitHubAPIError:
-            # Non-fatal if token lacks reaction permissions
             pass

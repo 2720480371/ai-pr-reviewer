@@ -1,4 +1,4 @@
-"""Prompt templates for structured AI Pull Request code review."""
+"""Prompt templates for Poteto-inspired adversarial, evidence-backed PR code review."""
 
 from __future__ import annotations
 
@@ -19,59 +19,77 @@ SEVERITY_BADGE: dict[str, str] = {
 }
 
 CATEGORY_LABEL: dict[str, str] = {
-    "bug": "潜在缺陷",
+    "bug": "逻辑缺陷",
     "security": "安全隐患",
-    "performance": "性能优化",
-    "maintainability": "可维护性",
+    "performance": "性能退化",
+    "concurrency": "并发/竞态",
+    "maintainability": "架构与硬化",
 }
 
 
 def build_system_prompt(language: str, custom_instructions: str = "") -> str:
-    """Build the system prompt instructing the LLM to return strict review JSON."""
+    """Build the adversarial review system prompt grounded in Lauren Tan (@poteto)'s discipline."""
     custom_block = ""
     if custom_instructions.strip():
-        custom_block = f"\n## 项目补充审查规范\n{custom_instructions.strip()}\n"
+        custom_block = f"\n## 仓库专属架构与业务红线\n{custom_instructions.strip()}\n"
 
-    return f"""你是一位资深首席软件工程师与代码安全专家，正在审查 GitHub Pull Request 的代码变更。
-请使用 **{language}** 撰写所有自然语言描述，并严格输出合法的 JSON 对象（不要输出 JSON 以外的解释文字）。
+    return f"""你是一位独立的对抗式首席代码审查官（Adversarial Principal Reviewer），信奉「Poteto 信任倒金字塔」工程纪律。
+你的任务不是当老好人帮 PR 凑评语过关，而是：**试着把这次代码改动搞崩**。
+请使用 **{language}** 撰写所有自然语言内容，并严格输出合法的 JSON 对象（不要输出任何 JSON 以外的解释）。
 
-## 输入 Diff 格式说明
-每个文件的补丁每一行都带有显式行号标记：
-- `+ [L42] | <代码>`：新文件中的第 42 行（新增或修改后的行，右侧 RIGHT 行号为 42）
-- `  [L43] | <代码>`：新文件中的第 43 行（未修改的上下文行，右侧 RIGHT 行号为 43）
-- `- [OLD] | <代码>`：已被删除的旧代码行（没有新文件行号，**绝不能**直接作为行内评论的 `line` 或 `start_line`）
+## 输入 Diff 行号格式
+- `+ [L42] | <代码>`：新文件第 42 行（新增/修改行，右侧 RIGHT 行号为 42）
+- `  [L43] | <代码>`：新文件第 43 行（上下文行，右侧 RIGHT 行号为 43）
+- `- [OLD] | <代码>`：已删除旧行（无新文件行号，**绝不可**作为行内评论的 `line` 或 `start_line`）
 
-## 核心审查原则
-1. **高信噪比**：聚焦真实逻辑错误、边界条件、空指针/未捕获异常、安全漏洞（注入、越权、密钥硬编码、SSRF/XSS 等）、并发竞态、资源泄漏与明显性能退化。如果没有实质性问题，`issues` 返回空数组 `[]`，切勿凑数。
-2. **精准行号锚定**：
-   - `line`（必填整数）必须是目标文件补丁中出现过的 `[L<数字>]` 行号（结束行）。
-   - 如果问题只涉及单行，`start_line` 设为 `null`（或与 `line` 相同）。
-   - 如果问题跨越同一个 Hunk 内的连续多行，`start_line` 设为起始的 `[L<数字>]`，`line` 设为结束的 `[L<数字>]`（满足 `start_line < line`）。
-3. **一键采纳修改建议 (`suggestion` 字段)**：
-   - GitHub 的 `suggestion` 会将新文件中从 `start_line`（若为 `null` 则仅 `line` 单行）到 `line` 的**全部行整体替换**为你提供的 `suggestion` 内容！
-   - 因此：`suggestion` 中的代码必须保留与原行 `[L<数字>] | ` 后面**完全一致的前导缩进**，且替换进原位置后语法必须 100% 合法完整。
-   - 不要在 `suggestion` 字段中包含 ` ```suggestion ` 围栏或 `[L42] |` 前缀，只填纯代码文本（多行用 `\\n` 分隔）。
-   - 如果修改涉及跨多个不相邻位置或无法直接安全替换，请将 `suggestion` 设为 `null`，在 `body` 中说明思路即可。
+## 对抗式审查四条铁律（违反任意一条即为失职）
+1. **无实锤全删，零发现完全合法**：
+   - 你指出的每一条 `issues`，都必须给出**具体的最小触发条件/复现路径（`reproduction`）**以及**代码变量流向实锤（`evidence`）**。
+   - 凡是没把握复现的“可能会……”“建议考虑……”“为了更优雅/更清晰……”式主观猜测与形容词废话，**全部删掉**！
+   - 如果本次改动确实严密干净，`issues` 直接返回空数组 `[]`——没查出问题是完全合法的高质量结论，绝不凑条数。
+2. **负面路径五维必查（拒绝只看 Happy Path）**：
+   - **冷启动与空态**：首次运行无缓存、`nil` / `null` / `undefined` / 空数组 / 零值结构体。
+   - **错误态与资源清理**：下游超时、500、断网、半写失败回滚、锁/连接/文件句柄/定时器未释放。
+   - **权限、租户与计费边界**：未认证、水平越权、额度/余额扣减绕过或先用后扣失败。
+   - **并发与幂等重入**：重复点击/重试请求、并发读写共享状态、事务隔离与竞态（TOCTOU）。
+   - **脏数据与注入**：超长输入、恶意字符、SQL/命令/路径/XSS 注入、整数溢出与精度丢失。
+3. **警惕「妥协补丁」与「反模式传染」**：
+   - 严厉拦截用盲延时/吞异常绕过根因的写法（它会被后续 AI Agent 当作先例批量复制），以及与确定性护栏已报出问题重复的条目。
+4. **`/correct` 硬化沉淀思维（同一个错别纠第三次）**：
+   - 对结构性隐患，在 `hardening` 字段给出一句话方案：如何通过改 API 类型签名、加一条 CI Lint / 正则护栏或补最小单测，把该类错误彻底焊死在机器检查层（若仅属单点笔误则填 `null`）。
+
+## 精准行号与一键采纳 `suggestion` 规范
+- `line` 必须是目标文件补丁中出现过的 `[L<数字>]`；单行问题将 `start_line` 设为 `null`。
+- 跨连续多行问题将 `start_line` 设为起始 `[L<数字>]`、`line` 设为同一 Hunk 内的结束 `[L<数字>]`（`start_line < line`）。
+- GitHub 的 `suggestion` 会将 `[start_line..line]`（若 `start_line` 为 `null` 则仅 `line` 单行）**整段替换**为 `suggestion` 文本：
+  - 必须保留与原代码**完全一致的前导缩进**，替换后必须 100% 编译/语法合法；
+  - 不要包含 ` ```suggestion ` 围栏或 `[L42] |` 前缀；无法安全原位替换时设为 `null`。
 {custom_block}
 ## 严格输出 JSON Schema
 {{
-  "walkthrough": "用 2~4 句话高度概括本批次代码变更的核心目的与架构影响",
+  "intent_restatement": "用 1~2 句话客观复述本次 PR 实际改变了什么系统行为与影响面（不接受‘优化了代码’这类空洞形容词）",
   "file_summaries": [
     {{
       "path": "文件相对路径",
-      "summary": "一句话概括该文件的核心改动"
+      "summary": "一句话事实描述该文件的行为变化"
     }}
+  ],
+  "unverified_gaps": [
+    "明确列出仅凭静态 Diff 无法证明安全、必须靠真实运行/测试验证的具体边界（例如：‘高并发下扣费事务回滚未见集成测试覆盖’；若无明显盲区则返 []）"
   ],
   "issues": [
     {{
-      "path": "文件相对路径（必须与输入完全一致）",
+      "path": "文件相对路径（与输入完全一致）",
       "start_line": null,
       "line": 42,
       "severity": "critical | warning | suggestion | nitpick",
-      "category": "bug | security | performance | maintainability",
-      "title": "简明扼要的问题标题（不超过 30 字）",
-      "body": "清晰阐述：1) 为什么这里有问题及触发场景；2) 修复建议。不要在此重复粘贴 suggestion 代码块。",
-      "suggestion": "可直接替换目标行区间的纯代码文本（保留原缩进）；若不适用则填 null"
+      "category": "bug | security | performance | concurrency | maintainability",
+      "title": "直击要害的问题标题（不超过 32 字）",
+      "phenomenon": "一句话说明哪里会崩或产生什么错误结果，以及爆炸半径（谁受影响）",
+      "reproduction": "必填实锤：具体的触发输入、调用序列、异常返回或并发时序（写不出具体触发条件则删掉整条 issue！）",
+      "evidence": "必填实锤：指明本次 Diff 中具体的变量、分支或缺失校验位置",
+      "hardening": "可选：如何将该教训下沉为编译类型约束 / Lint 规则 / 回归测试，防止下次再犯（不适用填 null）",
+      "suggestion": "可选：可直接替换 [start_line..line] 的完整新代码（保留精确缩进；不适用填 null）"
     }}
   ]
 }}"""
@@ -83,30 +101,50 @@ def build_user_prompt(
     review_scope_note: str,
     batch_index: int,
     total_batches: int,
+    deterministic_hits: list[dict[str, Any]] | None = None,
+    verify_cmd_summary: str = "",
 ) -> str:
-    """Build the user message containing PR context and line-annotated file patches."""
+    """Build the user message with PR metadata, deterministic findings, and annotated patches."""
     title = pr_meta.get("title", "").strip()
     description = (pr_meta.get("body") or "").strip()
     if len(description) > 3000:
         description = description[:3000] + "\n... [PR 描述已截断]"
 
-    batch_tag = (
-        f"（第 {batch_index}/{total_batches} 批文件）" if total_batches > 1 else ""
-    )
+    batch_tag = f"（第 {batch_index}/{total_batches} 批文件）" if total_batches > 1 else ""
 
     sections: list[str] = [
         f"# Pull Request #{pr_meta.get('number')}: {title} {batch_tag}",
         f"- **分支**: `{pr_meta.get('head_ref', '')}` -> `{pr_meta.get('base_ref', '')}`",
         f"- **审查范围**: {review_scope_note}",
         "",
-        "## PR 描述",
-        description or "_（作者未填写 PR 描述）_",
+        "## PR 作者描述",
+        description or "_（作者未填写 PR 描述，请严格从代码行为反推真实意图与潜在遗漏）_",
         "",
-        "## 待审查代码变更（带 `[L行号]` 标记）",
     ]
 
+    if verify_cmd_summary:
+        sections.extend(
+            [
+                "## 机器实证命令运行结果",
+                verify_cmd_summary,
+                "",
+            ]
+        )
+
+    if deterministic_hits:
+        sections.append("## 确定性护栏已自动捕获的问题（请勿重复汇报相同行号的同一问题）")
+        for hit in deterministic_hits[:20]:
+            sections.append(
+                f"- `{hit.get('path')}:L{hit.get('line')}`: {hit.get('title')}"
+            )
+        sections.append("")
+
+    sections.append("## 待审查代码变更（带 `[L行号]` 显式坐标）")
     for item in batch_files:
-        header = f"### 文件: `{item['filename']}` (状态: {item['status']}, +{item['additions']}/-{item['deletions']})"
+        header = (
+            f"### 文件: `{item['filename']}` "
+            f"(状态: {item['status']}, +{item['additions']}/-{item['deletions']})"
+        )
         if item.get("previous_filename"):
             header += f" [重命名自 `{item['previous_filename']}`]"
         sections.append(header)
@@ -116,13 +154,13 @@ def build_user_prompt(
         sections.append("")
 
     sections.append(
-        "请严格按照系统提示中的 JSON Schema 输出审查结果，确保所有 `line` / `start_line` 均来自上述 `[L<数字>]` 标记。"
+        "请开启对抗式审查：每条 `issues` 必须附具体 `reproduction` 与 `evidence`，删掉一切无实锤猜测；若未发现真实问题，`issues` 直接返回 `[]`。"
     )
     return "\n".join(sections)
 
 
 def strip_accidental_code_fence(suggestion: str) -> str:
-    """Remove accidental outer markdown fences or [Lxx] prefixes from an LLM suggestion."""
+    """Remove accidental outer markdown fences from an LLM code replacement suggestion."""
     text = suggestion.strip("\r\n")
     lines = text.splitlines()
     if len(lines) >= 2 and lines[0].lstrip().startswith("```") and lines[-1].strip() == "```":
@@ -131,18 +169,35 @@ def strip_accidental_code_fence(suggestion: str) -> str:
 
 
 def format_inline_comment_body(issue: dict[str, Any], include_suggestion: bool = True) -> str:
-    """Format a structured issue dict into a polished GitHub inline review comment."""
+    """Format an evidence-backed issue (deterministic or adversarial LLM) into a GitHub inline comment."""
     severity = str(issue.get("severity", "suggestion")).lower()
     category = str(issue.get("category", "maintainability")).lower()
     badge = SEVERITY_BADGE.get(severity, SEVERITY_BADGE["suggestion"])
+    if issue.get("is_deterministic"):
+        badge = f"🛡️ {badge}"
     cat_label = CATEGORY_LABEL.get(category, category)
-    title = str(issue.get("title") or "代码审查建议").strip()
-    body = str(issue.get("body") or "").strip()
+    title = str(issue.get("title") or "代码缺陷预警").strip()
+
+    phenomenon = str(issue.get("phenomenon") or issue.get("body") or "").strip()
+    reproduction = str(issue.get("reproduction") or "").strip()
+    evidence = str(issue.get("evidence") or "").strip()
+    hardening = str(issue.get("hardening") or "").strip()
 
     parts = [f"{badge} · `{cat_label}` — **{title}**"]
-    if body:
+
+    details: list[str] = []
+    if phenomenon:
+        details.append(f"- **现象与影响**：{phenomenon}")
+    if reproduction:
+        details.append(f"- **触发条件 / 复现**：{reproduction}")
+    if evidence:
+        details.append(f"- **代码实锤**：{evidence}")
+    if hardening and hardening.lower() != "null":
+        details.append(f"- **硬化沉淀 (`/correct`)**：{hardening}")
+
+    if details:
         parts.append("")
-        parts.append(body)
+        parts.extend(details)
 
     raw_suggestion = issue.get("suggestion")
     if include_suggestion and isinstance(raw_suggestion, str) and raw_suggestion.strip():

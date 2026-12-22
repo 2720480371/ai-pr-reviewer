@@ -1,74 +1,62 @@
-# 🤖 AI PR Reviewer — GitHub Actions 自动代码审查工作流
+# 🛡️ AI PR Reviewer — 融合「土豆姐 (Lauren Tan / `@poteto`)」工程思想的对抗式代码审查引擎
 
-一套**零第三方 Python 依赖**（纯 Python 3.12 标准库，无需 `pip install`，秒级启动且无供应链投毒风险）的 GitHub Pull Request AI 自动审查方案。
-
-## ✨ 核心特性
-
-- **双引擎多模型兼容**：开箱支持 **Google Gemini** 与所有 **OpenAI 兼容接口**（OpenAI、DeepSeek、OpenRouter、硅基流动、通义千问 DashScope、OneAPI 等），甚至自动兼容带 `<think>` 标签的推理模型（如 DeepSeek-R1）。
-- **总体摘要 + 逐行 `suggestion` 一键修改**：
-  - 自动维护并原地更新**单条置顶 PR 审查报告**（含变更摘要、文件改动折叠表、严重度统计），不刷屏 PR 时间线。
-  - 精准给 Diff 代码行添加 `[L行号]` 显式坐标，发表 GitHub **行内评论（Inline Review Comments）** 并附带 ```` ```suggestion ```` 代码块，开发者可在网页上点击 **Commit suggestion** 一键采纳修复。
-- **真正的增量审查（Incremental Review）**：
-  - 首次打开 PR 时执行全量审查，并在摘要评论中记录隐藏的 `last_reviewed_sha` 状态。
-  - 后续每次 `git push` 仅对比上次已审提交到最新提交之间的**增量变更**，大幅节省 Token 并避免重复评论；若检测到 `git rebase` / `force push`，自动平滑回退为全量审查。
-- **`/review` 评论指令与定向审查**：
-  - `/review` 或 `/review full`：手动触发整个 PR 的全量重审
-  - `/review inc`：手动触发增量审查
-  - `/review 重点检查并发锁与 SQL 注入风险`：携带自定义关注点触发定向审查
-  - 内置触发者身份鉴权（默认仅允许仓库 `OWNER` / `MEMBER` / `COLLABORATOR` 触发），防止公开仓库被路人恶意刷评论消耗额度；触发后自动在评论上添加 👀 与 🚀 状态反馈。
-- **安全隔离（防 Fork PR 窃取密钥）**：通过 GitHub REST API 拉取补丁，配合 `sparse-checkout` 仅检出默认分支 `.github` 脚本，绝不在持有 API Key 的 Runner 上执行不可信外部代码。
+一套**零第三方 Python 依赖**（纯 Python 3.12 标准库，无需 `pip install`，秒级启动且零供应链投毒风险）的跨仓库可复用 GitHub Pull Request 审查 Action。
 
 ---
 
-## 📁 目录结构
+## 🧠 核心工程思想（The Poteto Pyramid 落地机制）
 
-```text
-ai-pr-reviewer/
-├── .github/
-│   ├── workflows/
-│   │   └── ai-pr-review.yml        # GitHub Actions 工作流文件
-│   └── ai-reviewer/
-│       ├── config.toml             # 审查规则、忽略文件列表、提示词自定义配置
-│       ├── reviewer.py             # 主调度引擎（事件解析、增量对比、分批与容错）
-│       ├── diff_parser.py          # Unified Diff 行号标注器与 GitHub Hunk 区间校验器
-│       ├── llm_client.py           # OpenAI 兼容接口 & Gemini REST 客户端（含重试与 JSON 提取）
-│       ├── github_client.py        # GitHub REST API v3 客户端
-│       └── prompts.py              # 高信噪比系统提示词与行内 suggestion 渲染模板
-├── action.yml                      # 可选：作为独立 Reusable Action 供多仓库统一引用
-└── tests/                          # 完整单元测试与端到端模拟测试套件
-```
+参考 Lauren Tan（`@poteto`，《All Code Is Slop (Except Mine)》与 `pstack` 方法论）的五层信任倒金字塔，本审查引擎彻底摒弃传统 AI 审代码“凑条数、说好话、堆废话建议”的低信任循环：
+
+1. **L1–L2 确定性护栏先行（零 Token 秒级拦截，`guardrails.py`）**
+   - *“凡是能写进代码与自动检查里的规则，统统从提示词里踢出去。”*
+   - **窄 PR / 垂直切片（Vertical Slices）度量**：自动评估 PR 变更规模，对横跨过多文件或行数的宽 PR 发出拆分预警，降低合并回滚率。
+   - **反「妥协补丁与辩护型注释」扫描**：自动拦截裸 `setTimeout(..., 0)` 时序补丁（Cursor 183 定时器教训）、裸 `http.Get/Post`（Go `DefaultClient` 无超时泄漏）、`requests.get` 缺 `timeout`、`@ts-ignore` 屏蔽类型系统、`except: pass` 吞异常及 `HACK/临时绕过` 辩护注释，防止坏代码成为后续 Agent 模仿的“合法许可证”。
+   - **反垃圾总结 Markdown 污染**：拦截未经请求合入主干的 `FIX_SUMMARY.md`、`NOTES.md` 等 AI 过程小作文。
+   - **测试协同监控**：自动核查业务源码变更是否伴随自动化测试更新，未覆盖时显式标记**未验证**。
+2. **L3–L4 对抗式破绽推演 & 实证门禁（“试着把这次改动搞崩”）**
+   - **审干分离**：在独立洁净的 GitHub Actions 上下文中只依据 Diff、行为契约与静态护栏结论进行对抗推演，支持接入与日常写代码不同的模型交叉审查。
+   - **无实锤全删（Evidence Gate）**：每条问题必须同时给出**现象与爆炸半径**、**最小触发条件/复现路径（`reproduction`）**与**代码变量实锤（`evidence`）**。代码层门禁自动剔除“建议考虑……”“可能会更优雅……”等无触发路径的主观臆测；**零发现（0 Issues）是完全合法的高信任结论**。
+   - **负面路径五维必查**：强制沿 **冷启动/空态 → 错误态/资源释放 → 权限与计费配额边界 → 并发/幂等重入 → 脏数据/注入** 寻找破绽。
+   - **诚实暴露未验证盲区（Unverified Gaps）**：*“写明‘未验证’，比编一个‘已通过’强一百倍”*——把仅凭 Diff 无法证明安全的运行时边界单独列出，将人工 Review 压缩为“只看实证面板与未验证盲区”。
+3. **`/correct` 硬化沉淀闭环（同一个错别纠第三次）**
+   - 每条结构性隐患附带 `/correct` 硬化建议；业务仓库只需将踩过的坑写进自身 `.github/ai-reviewer.toml` 的 `[[guardrails.forbidden_patterns]]`，即可焊死为零 Token 机器检查。
 
 ---
 
-## 🚀 快速接入指南
+## 🚀 多仓库复用接入方式
 
-你可以任选**单仓库直接复制**或**多仓库共享 Action**两种接入方式：
+在任意业务仓库中创建以下两个轻量文件（**甚至无需在业务工作流中执行 `actions/checkout`**，引擎会自动通过 GitHub API 读取业务仓库的 `.github/ai-reviewer.toml`）：
 
-### 方式一：复制到现有仓库（最简单，推荐单项目使用）
-
-1. 将本项目的 `.github/workflows/ai-pr-review.yml` 和 `.github/ai-reviewer/` 目录复制到你目标仓库的 `.github/` 下。
-2. 打开目标 GitHub 仓库页面，进入 **Settings** → **Secrets and variables** → **Actions**：
-   - 在 **Secrets** 标签页新增以下密钥之一（`GITHUB_TOKEN` 由 GitHub 自动提供，无需手动创建）：
-     - 使用 Gemini：添加 `GEMINI_API_KEY`
-     - 使用 OpenAI / DeepSeek / OpenRouter 等：添加 `OPENAI_API_KEY`
-   - *（可选）* 在 **Variables** 标签页配置模型与接口地址（详见下方配置表）。
-3. 确保仓库 **Settings** → **Actions** → **General** → **Workflow permissions** 已勾选 **Read and write permissions**（或保持默认，工作流中已声明 `pull-requests: write` 与 `issues: write`）。
-4. 提交并创建任意 Pull Request，AI 审查即会自动运行！
-
-### 方式二：作为独立共享 Action 供多个仓库复用
-
-如果你维护多个仓库，可以将本仓库推送到例如 `your-name/ai-pr-reviewer`，然后在其他业务仓库只需新建 `.github/workflows/ai-pr-review.yml`：
+### 1. `.github/workflows/ai-pr-review.yml`
 
 ```yaml
 name: AI PR Code Review
+
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "目标 Pull Request 编号"
+        required: true
+        type: string
+      mode:
+        description: "审查模式 (full | incremental | auto)"
+        required: false
+        default: "full"
+        type: choice
+        options: [full, incremental, auto]
+      focus:
+        description: "（可选）指定怀疑点或审查重心"
+        required: false
+        type: string
 
 concurrency:
-  group: ai-pr-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: ai-pr-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.inputs.pr_number }}
   cancel-in-progress: true
 
 permissions:
@@ -77,61 +65,69 @@ permissions:
   issues: write
 
 jobs:
-  review:
+  ai-review:
+    name: Poteto Adversarial PR Review
     runs-on: ubuntu-latest
     if: >-
       github.event_name == 'pull_request' ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request != null && startsWith(github.event.comment.body, '/review'))
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request != null &&
+        (
+          startsWith(github.event.comment.body, '/review') ||
+          startsWith(github.event.comment.body, ' /review')
+        )
+      )
     steps:
-      - uses: your-name/ai-pr-reviewer@main
+      - name: Run AI PR Reviewer
+        uses: 2720480371/ai-pr-reviewer@main
         with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_model: ${{ vars.GEMINI_MODEL }}
+          gemini_base_url: ${{ vars.GEMINI_BASE_URL }}
           openai_api_key: ${{ secrets.OPENAI_API_KEY }}
           openai_base_url: ${{ vars.OPENAI_BASE_URL }}
           openai_model: ${{ vars.OPENAI_MODEL }}
+          ai_provider: ${{ vars.AI_PROVIDER }}
+```
+
+### 2. `.github/ai-reviewer.toml`（可选，按业务仓库技术栈定制护栏）
+
+```toml
+[review]
+custom_instructions = """
+1. 重点核查计费扣减原子性、并发锁与上游代理超时释放。
+"""
+
+# /correct 沉淀：把团队踩过的坑焊成零 Token 静态护栏
+[[guardrails.forbidden_patterns]]
+id = "go-ignored-tx-rollback"
+glob = "*.go"
+pattern = '_\s*=\s*tx\.Commit\('
+severity = "critical"
+category = "bug"
+title = "禁止忽略数据库事务 Commit 返回的 error"
+message = "忽略 tx.Commit() 错误会导致写入静默丢失且向客户端返回假成功。"
 ```
 
 ---
 
-## ⚙️ 模型配置示例（Secrets & Variables）
+## ⚙️ Secrets & Variables 配置（完美兼容自建 NewAPI / Sub2API / Gemini / DeepSeek）
 
-| 接入平台 | Repository Secrets（机密） | Repository Variables（普通变量，可选） |
+在业务仓库的 **Settings → Secrets and variables → Actions** 中配置（即便暂未配置 API Key，**L1–L2 确定性静态护栏也会在每次 PR 时免费自动运行**）：
+
+| 接入渠道 | Secrets（机密） | Variables（普通变量，可选） |
 | :--- | :--- | :--- |
-| **Google Gemini** | `GEMINI_API_KEY` = `AIza...` | `GEMINI_MODEL` = `gemini-2.5-pro`（或 `gemini-2.5-flash`） |
-| **OpenAI 官方** | `OPENAI_API_KEY` = `sk-...` | `OPENAI_MODEL` = `gpt-4.1` |
-| **DeepSeek** | `OPENAI_API_KEY` = `sk-...` | `OPENAI_BASE_URL` = `https://api.deepseek.com/v1`<br>`OPENAI_MODEL` = `deepseek-chat`（或 `deepseek-reasoner`） |
-| **OpenRouter** | `OPENAI_API_KEY` = `sk-or-...` | `OPENAI_BASE_URL` = `https://openrouter.ai/api/v1`<br>`OPENAI_MODEL` = `anthropic/claude-sonnet-4` |
-| **硅基流动 SiliconFlow** | `OPENAI_API_KEY` = `sk-...` | `OPENAI_BASE_URL` = `https://api.siliconflow.cn/v1`<br>`OPENAI_MODEL` = `deepseek-ai/DeepSeek-V3` |
-
-> 若同时配置了 `GEMINI_API_KEY` 和 `OPENAI_API_KEY`，可通过设置变量 `AI_PROVIDER` 为 `gemini` 或 `openai` 来指定使用哪一个。
+| **自建 NewAPI / Sub2API 聚合站** | `OPENAI_API_KEY` = `sk-...` | `OPENAI_BASE_URL` = `https://你的聚合站域名/v1`<br>`OPENAI_MODEL` = `claude-sonnet-4-5` 或 `gemini-2.5-pro` 等 |
+| **Google Gemini 官方** | `GEMINI_API_KEY` = `AIza...` | `GEMINI_MODEL` = `gemini-2.5-pro` |
+| **DeepSeek 官方** | `OPENAI_API_KEY` = `sk-...` | `OPENAI_BASE_URL` = `https://api.deepseek.com/v1`<br>`OPENAI_MODEL` = `deepseek-chat`（或 `deepseek-reasoner`） |
 
 ---
 
-## 🛠️ 自定义团队审查规则（`config.toml`）
+## 💬 PR 评论区交互指令
 
-编辑 `.github/ai-reviewer/config.toml` 即可按项目定制：
-
-- `language`：审查输出语言（默认 `"简体中文"`，可改为 `"English"` 等）
-- `min_severity`：最低输出级别（`"critical"` | `"warning"` | `"suggestion"` | `"nitpick"`，默认过滤过于琐碎的 `nitpick`）
-- `max_files` / `max_inline_comments`：单次审查的最大文件数与最大行内评论条数
-- `review_draft_prs`：是否自动审查草稿 PR（默认 `false`，转为正式 PR 时自动触发）
-- `ignore_patterns`：忽略锁文件、构建产物、代码生成文件的 Glob 列表
-- `custom_instructions`：写入团队特有的技术栈规范（例如微服务鉴权规范、ORM 性能禁忌、错误处理约定等）
-
----
-
-## 🧪 本地命令行调试与单元测试
-
-运行完整单元测试套件：
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-在本地针对真实 GitHub PR 执行 `--dry-run` 预览（只打印审查结果，不向 GitHub 发送评论）：
-
-```bash
-export GITHUB_TOKEN="ghp_xxx"
-export GEMINI_API_KEY="AIza_xxx"   # 或 OPENAI_API_KEY / OPENAI_BASE_URL / OPENAI_MODEL
-python3 .github/ai-reviewer/reviewer.py --repo owner/repo --pr 12 --mode full --dry-run
-```
+- `/review` 或 `/review full`：执行全量对抗式重审
+- `/review inc`：仅针对上次已审 Commit 之后的新增改动执行增量审查
+- `/review 重点检查高并发下余额扣减会不会双花`：带着明确怀疑点发起定向爆破审查

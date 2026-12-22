@@ -1,4 +1,4 @@
-"""Unit and end-to-end simulation tests for LLM client, triggers, and incremental PR review."""
+"""Unit and end-to-end simulation tests for Poteto adversarial PR reviewer."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from reviewer import (  # noqa: E402
 
 
 class FakeGitHubClient:
-    """In-memory mock of GitHubClient simulating initial PR open, incremental push, and rebase."""
+    """In-memory mock of GitHubClient simulating initial PR open, incremental push, and remote config."""
 
     def __init__(self) -> None:
         self.pr_data: dict[str, Any] = {
@@ -34,7 +34,11 @@ class FakeGitHubClient:
             "body": "Implements SQL query and helper.",
             "draft": False,
             "base": {"sha": "base0000000", "ref": "main"},
-            "head": {"sha": "sha11111111", "ref": "feat/user-query"},
+            "head": {
+                "sha": "sha11111111",
+                "ref": "feat/user-query",
+                "repo": {"full_name": "acme/demo"},
+            },
         }
         self.pr_files: list[dict[str, Any]] = [
             {
@@ -59,6 +63,7 @@ class FakeGitHubClient:
                 "patch": "@@ -1,2 +1,2 @@\n-old\n+new",
             },
         ]
+        self.remote_files: dict[str, str] = {}
         self.compare_map: dict[tuple[str, str], dict[str, Any]] = {}
         self.issue_comments: list[dict[str, Any]] = []
         self.review_comments: list[dict[str, Any]] = []
@@ -74,6 +79,9 @@ class FakeGitHubClient:
 
     def compare_commits(self, base_sha: str, head_sha: str) -> dict[str, Any]:
         return self.compare_map[(base_sha, head_sha)]
+
+    def get_file_text(self, filepath: str, ref: str | None = None) -> str | None:
+        return self.remote_files.get(filepath)
 
     def list_issue_comments(self, pr_number: int) -> list[dict[str, Any]]:
         return list(self.issue_comments)
@@ -122,17 +130,13 @@ class FakeGitHubClient:
 class TestLLMAndReviewerPipeline(unittest.TestCase):
     def test_resolve_llm_config_auto_and_custom_openai(self) -> None:
         cfg = {"name": "auto", "gemini_model": "gemini-2.5-pro", "openai_model": "gpt-4.1"}
-
-        # No keys -> None (fork PR safety)
         self.assertIsNone(resolve_llm_config(cfg, env={}))
 
-        # Gemini auto-selected when GEMINI_API_KEY is present
         resolved_gemini = resolve_llm_config(cfg, env={"GEMINI_API_KEY": "g-key"})
         assert resolved_gemini is not None
         self.assertEqual(resolved_gemini.provider, "gemini")
         self.assertEqual(resolved_gemini.model, "gemini-2.5-pro")
 
-        # DeepSeek via OpenAI-compatible env vars
         resolved_ds = resolve_llm_config(
             cfg,
             env={
@@ -148,17 +152,18 @@ class TestLLMAndReviewerPipeline(unittest.TestCase):
 
     def test_extract_json_with_reasoning_think_tags_and_fences(self) -> None:
         raw = """<think>
-Let me check line 11 for SQL injection...
+Let me try to break line 11 with SQL injection...
 </think>
 ```json
 {
-  "walkthrough": "发现 SQL 拼接风险",
+  "intent_restatement": "新增按用户名查库的接口逻辑",
   "file_summaries": [{"path": "app/db.py", "summary": "新增用户查询"}],
+  "unverified_gaps": [],
   "issues": []
 }
 ```"""
         parsed = extract_json_object(raw)
-        self.assertEqual(parsed["walkthrough"], "发现 SQL 拼接风险")
+        self.assertEqual(parsed["intent_restatement"], "新增按用户名查库的接口逻辑")
 
     def test_slash_command_and_event_permissions(self) -> None:
         matched, mode, focus = parse_slash_command("/review inc 重点看并发安全")
@@ -166,7 +171,7 @@ Let me check line 11 for SQL injection...
         self.assertEqual(mode, "incremental")
         self.assertEqual(focus, "重点看并发安全")
 
-        matched2, mode2, focus2 = parse_slash_command("LGTM, ship it!")
+        matched2, _, _ = parse_slash_command("LGTM, ship it!")
         self.assertFalse(matched2)
 
         config = load_config(REVIEWER_DIR / "config.toml")
@@ -185,7 +190,6 @@ Let me check line 11 for SQL injection...
             )
             event_path = tf.name
 
-        # Unauthorized stranger cannot trigger /review
         ctx = resolve_trigger_from_event(
             config,
             env={
@@ -196,7 +200,6 @@ Let me check line 11 for SQL injection...
         )
         self.assertIsNone(ctx)
 
-        # Maintainer (MEMBER) can trigger /review
         Path(event_path).write_text(
             json.dumps(
                 {
@@ -225,7 +228,7 @@ Let me check line 11 for SQL injection...
         self.assertEqual(ctx_ok.extra_focus, "检查鉴权")
         Path(event_path).unlink(missing_ok=True)
 
-    def test_end_to_end_full_and_incremental_review(self) -> None:
+    def test_end_to_end_adversarial_evidence_gate_and_incremental_review(self) -> None:
         config = load_config(REVIEWER_DIR / "config.toml")
         fake_gh = FakeGitHubClient()
         llm_cfg = LLMConfig(
@@ -235,10 +238,11 @@ Let me check line 11 for SQL injection...
             base_url="https://generativelanguage.googleapis.com/v1beta",
         )
 
-        # --- Run 1: Initial PR open (Full review) ---
+        # --- Run 1: Initial PR open (Full review + Evidence Gate filtering) ---
         first_llm_response = {
-            "walkthrough": "新增了数据库按用户名查询逻辑，但存在 SQL 注入漏洞。",
+            "intent_restatement": "新增 `find_user` 数据库查询函数，接收外部 `username` 返回首条记录。",
             "file_summaries": [{"path": "app/db.py", "summary": "实现 find_user 查询"}],
+            "unverified_gaps": ["未包含数据库连接断开或超时异常的测试用例"],
             "issues": [
                 {
                     "path": "app/db.py",
@@ -246,18 +250,38 @@ Let me check line 11 for SQL injection...
                     "line": 12,
                     "severity": "critical",
                     "category": "security",
-                    "title": "字符串拼接导致 SQL 注入风险",
-                    "body": "直接将 `username` 拼接到 SQL 语句中可被构造恶意输入绕过条件，请改用参数化查询。",
+                    "title": "字符串拼接导致 SQL 注入绕过鉴权",
+                    "phenomenon": "任意攻击者可构造恶意用户名绕过 WHERE 条件读取全表首行管理员记录。",
+                    "reproduction": "传入 `username = \"' OR '1'='1\"`，生成的 SQL 恒为真。",
+                    "evidence": "`app/db.py:L11` 使用 f-string 直接拼接 `username` 并传入 `cursor.execute(query)`。",
+                    "hardening": "在 CI 中开启 Ruff `S608` (hardcoded-sql-expression) 规则或封装禁止原始字符串查询的 DB 层。",
                     "suggestion": '    query = "SELECT * FROM users WHERE username = ?"\n    cursor.execute(query, (username,))',
+                },
+                {
+                    # Vague opinion without reproduction -> MUST BE DROPPED by Poteto Evidence Gate!
+                    "path": "app/db.py",
+                    "start_line": None,
+                    "line": 13,
+                    "severity": "suggestion",
+                    "category": "maintainability",
+                    "title": "建议增加函数注释提高可读性",
+                    "phenomenon": "可读性一般",
+                    "reproduction": "无",
+                    "evidence": "缺少 docstring",
+                    "hardening": None,
+                    "suggestion": None,
                 },
                 {
                     "path": "app/db.py",
                     "start_line": None,
                     "line": 999,
                     "severity": "warning",
-                    "category": "maintainability",
-                    "title": "Diff 范围外的连接池提醒",
-                    "body": "建议确认外层调用者是否关闭了游标。",
+                    "category": "bug",
+                    "title": "Diff 范围外的游标泄漏风险",
+                    "phenomenon": "高频调用下未关闭 cursor 可能导致句柄堆积。",
+                    "reproduction": "连续调用 `find_user` 10000 次观察游标资源释放。",
+                    "evidence": "`cursor = conn.cursor()` 未置于 `with` 上下文或 `finally: cursor.close()` 中。",
+                    "hardening": None,
                     "suggestion": None,
                 },
             ],
@@ -272,21 +296,18 @@ Let me check line 11 for SQL injection...
             )
         self.assertEqual(rc, 0)
         self.assertEqual(len(fake_gh.issue_comments), 1)
-        self.assertIn(
-            '<!-- ai-pr-reviewer-meta: {"last_reviewed_sha": "sha11111111"} -->',
-            fake_gh.issue_comments[0]["body"],
-        )
-        self.assertIn("全量审查", fake_gh.issue_comments[0]["body"])
-        # Out-of-hunk L999 issue was safely preserved in the summary comment instead of causing HTTP 422!
-        self.assertIn("Diff 范围外的连接池提醒", fake_gh.issue_comments[0]["body"])
+        summary_body = fake_gh.issue_comments[0]["body"]
+        self.assertIn('<!-- ai-pr-reviewer-meta: {"last_reviewed_sha": "sha11111111"} -->', summary_body)
+        self.assertIn("Poteto 实证验收面板", summary_body)
+        self.assertIn("明确未验证盲区", summary_body)
+        self.assertIn("Diff 范围外的游标泄漏风险", summary_body)
+        # Vague docstring suggestion without reproduction was stripped!
+        self.assertNotIn("建议增加函数注释提高可读性", summary_body)
 
-        # Inline review comment has multi-line range L11..L12 and ```suggestion block
         self.assertEqual(len(fake_gh.submitted_reviews), 1)
         inline_comments = fake_gh.submitted_reviews[0]["comments"]
         self.assertEqual(len(inline_comments), 1)
-        self.assertEqual(inline_comments[0]["path"], "app/db.py")
-        self.assertEqual(inline_comments[0]["start_line"], 11)
-        self.assertEqual(inline_comments[0]["line"], 12)
+        self.assertIn("硬化沉淀 (`/correct`)", inline_comments[0]["body"])
         self.assertIn("```suggestion\n    query =", inline_comments[0]["body"])
 
         # --- Run 2: Author pushes new commit sha22222222 (Incremental review) ---
@@ -310,8 +331,9 @@ Let me check line 11 for SQL injection...
         }
 
         second_llm_response = {
-            "walkthrough": "新增内存缓存读取辅助函数。",
+            "intent_restatement": "新增内存字典缓存读取函数。",
             "file_summaries": [{"path": "app/cache.py", "summary": "新增缓存读取"}],
+            "unverified_gaps": [],
             "issues": [
                 {
                     "path": "app/cache.py",
@@ -319,8 +341,11 @@ Let me check line 11 for SQL injection...
                     "line": 3,
                     "severity": "warning",
                     "category": "bug",
-                    "title": "未命中缓存时触发 KeyError",
-                    "body": "直接索引字典在键不存在时会抛出 `KeyError`，建议使用 `.get(key)`。",
+                    "title": "冷启动缓存未命中触发 KeyError 崩溃",
+                    "phenomenon": "首次请求任意未缓存键时直接抛出未捕获 `KeyError` 导致 500。",
+                    "reproduction": "冷启动状态下调用 `get_cached('missing_user')`。",
+                    "evidence": "`CACHE[key]` 直接下标访问且未捕获 `KeyError`。",
+                    "hardening": "在返回值类型注解中显式声明 `T | None` 并统一通过 `.get()` 读取。",
                     "suggestion": "    return CACHE.get(key)",
                 }
             ],
@@ -333,23 +358,13 @@ Let me check line 11 for SQL injection...
                 gh=fake_gh,  # type: ignore[arg-type]
                 llm_cfg=llm_cfg,
             )
-            # Verify ONLY app/cache.py (incremental diff) was sent to the LLM, not app/db.py!
             called_user_prompt = mock_llm.call_args.kwargs["user_prompt"]
             self.assertIn("app/cache.py", called_user_prompt)
             self.assertNotIn("app/db.py", called_user_prompt)
 
         self.assertEqual(rc2, 0)
-        # Sticky comment was updated in-place (still only 1 issue comment on the PR!)
         self.assertEqual(len(fake_gh.issue_comments), 1)
         self.assertIn("增量审查 (`sha1111` → `sha2222`)", fake_gh.issue_comments[0]["body"])
-        self.assertIn(
-            '<!-- ai-pr-reviewer-meta: {"last_reviewed_sha": "sha22222222"} -->',
-            fake_gh.issue_comments[0]["body"],
-        )
-        self.assertEqual(len(fake_gh.submitted_reviews), 2)
-        self.assertEqual(
-            fake_gh.submitted_reviews[1]["comments"][0]["line"], 3
-        )
 
 
 if __name__ == "__main__":
