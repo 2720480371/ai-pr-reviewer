@@ -213,13 +213,22 @@ def _detect_latest_slash_command(
     return None, "", ""
 
 
-def cmd_scan(repos: list[str], include_onboarding_branch: bool = False) -> int:
+BOT_LOGINS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
+
+
+def cmd_scan(
+    repos: list[str],
+    include_onboarding_branch: bool = False,
+    include_bots: bool = False,
+    updated_after: str = "",
+) -> int:
     """Scan open PRs across watched repos and print pending work as JSON."""
     base_cfg = load_config(SCRIPT_DIR / "config.toml")
     allowed_assoc = {
         a.upper() for a in base_cfg["review"].get("allowed_trigger_associations", [])
     }
     pending: list[dict[str, Any]] = []
+    skipped_historical_or_bot = 0
     errors: list[dict[str, str]] = []
 
     for repo in repos:
@@ -235,36 +244,17 @@ def cmd_scan(repos: list[str], include_onboarding_branch: bool = False) -> int:
             head_sha = str((pr.get("head") or {}).get("sha") or "")
             head_ref = str((pr.get("head") or {}).get("ref") or "")
             is_draft = bool(pr.get("draft"))
-
-            if not include_onboarding_branch and head_ref == "ci/poteto-ai-pr-review":
-                # Still allow explicit `/review` command on onboarding PRs
-                comments = gh.list_issue_comments(pr_num)
-                _, meta = find_existing_sticky_comment(comments)
-                last_cid = int(meta.get("last_trigger_comment_id") or 0)
-                trig_cid, cmd_mode, cmd_focus = _detect_latest_slash_command(
-                    comments, last_cid, allowed_assoc
-                )
-                if trig_cid is None:
-                    continue
-                pending.append(
-                    {
-                        "repo": repo,
-                        "pr_number": pr_num,
-                        "title": pr.get("title") or "",
-                        "head_sha": head_sha,
-                        "mode": cmd_mode,
-                        "reason": f"manual /review comment #{trig_cid}",
-                        "trigger_comment_id": trig_cid,
-                        "extra_focus": cmd_focus,
-                    }
-                )
-                continue
+            author_login = str((pr.get("user") or {}).get("login") or "").lower()
+            author_type = str((pr.get("user") or {}).get("type") or "")
+            is_bot_pr = author_type.lower() == "bot" or author_login in BOT_LOGINS
+            updated_at = str(pr.get("updated_at") or "")
 
             comments = gh.list_issue_comments(pr_num)
             _, meta = find_existing_sticky_comment(comments)
             last_sha = str(meta.get("last_reviewed_sha") or "").strip()
             last_cid = int(meta.get("last_trigger_comment_id") or 0)
 
+            # 1. Explicit `/review` slash command ALWAYS takes priority (even on older/bot/draft/onboarding PRs)
             trig_cid, cmd_mode, cmd_focus = _detect_latest_slash_command(
                 comments, last_cid, allowed_assoc
             )
@@ -284,7 +274,16 @@ def cmd_scan(repos: list[str], include_onboarding_branch: bool = False) -> int:
                 )
                 continue
 
+            # 2. Skip onboarding branch, Draft PRs, Bot dependency bumps, and pre-deployment historical PRs
+            if not include_onboarding_branch and head_ref == "ci/poteto-ai-pr-review":
+                continue
             if is_draft and not base_cfg["review"].get("review_draft_prs", False):
+                continue
+            if is_bot_pr and not include_bots:
+                skipped_historical_or_bot += 1
+                continue
+            if updated_after and updated_at and updated_at < updated_after:
+                skipped_historical_or_bot += 1
                 continue
 
             if last_sha != head_sha:
@@ -307,6 +306,7 @@ def cmd_scan(repos: list[str], include_onboarding_branch: bool = False) -> int:
             {
                 "watched_repos": repos,
                 "pending_count": len(pending),
+                "skipped_historical_or_bot": skipped_historical_or_bot,
                 "pending": pending,
                 "errors": errors,
             },
@@ -665,6 +665,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also include ci/poteto-ai-pr-review onboarding PRs in scan",
     )
+    p_scan.add_argument(
+        "--include-bots",
+        action="store_true",
+        help="Also include Dependabot / Renovate bot PRs",
+    )
+    p_scan.add_argument(
+        "--updated-after",
+        default="",
+        help="ISO-8601 UTC timestamp watermark (skip untouched historical PRs older than this)",
+    )
 
     p_prep = sub.add_parser("prepare", help="Prepare line-numbered diff & guardrails packet for a PR")
     p_prep.add_argument("--repo", required=True)
@@ -683,7 +693,12 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.subcommand == "scan":
-        return cmd_scan(args.repos, include_onboarding_branch=args.include_onboarding)
+        return cmd_scan(
+            args.repos,
+            include_onboarding_branch=args.include_onboarding,
+            include_bots=args.include_bots,
+            updated_after=args.updated_after,
+        )
     if args.subcommand == "prepare":
         return cmd_prepare(args.repo, args.pr, args.mode, args.trigger_comment_id)
     if args.subcommand == "publish":
