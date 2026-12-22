@@ -131,3 +131,20 @@ message = "忽略 tx.Commit() 错误会导致写入静默丢失且向客户端�
 - `/review` 或 `/review full`：执行全量对抗式重审
 - `/review inc`：仅针对上次已审 Commit 之后的新增改动执行增量审查
 - `/review 重点检查高并发下余额扣减会不会双花`：带着明确怀疑点发起定向爆破审查
+
+---
+
+## ☁️ Antigravity 云端直审模式（零服务器、零 API Key、零 Actions 分钟数消耗）
+
+当私有仓库不想消耗 GitHub Actions 托管分钟数时，可直接在各业务仓库仅保留 `.github/ai-reviewer.toml` 护栏配置文件，由 **Antigravity Cloud Agent** 定时或按需通过内置 `agent_cli.py` 直接完成跨文件对抗式审查并回写 GitHub PR 评论：
+
+```bash
+# 1. 毫秒级扫描全部受监控仓库中待审/有增量推送/有 /review 指令的打开 PR
+python3 .github/ai-reviewer/agent_cli.py scan
+
+# 2. 为目标 PR 组装带 [L行号] 坐标的增量补丁与零成本 L1-L2 确定性护栏结果
+python3 .github/ai-reviewer/agent_cli.py prepare --repo 2720480371/Newapi --pr 147 --mode auto
+
+# 3. 经实锤门禁 + Diff Hunk 行区间校验后，将行内 suggestion 与置顶 Poteto 实证面板回写至 PR
+python3 .github/ai-reviewer/agent_cli.py publish --repo 2720480371/Newapi --pr 147 --input /tmp/review.json
+```
