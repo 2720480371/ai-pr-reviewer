@@ -1,0 +1,73 @@
+name: "AI PR Code Reviewer (Gemini & OpenAI Compatible)"
+description: "零第三方依赖的 AI 自动 PR 代码审查 Action，支持增量审查、/review 指令与一键采纳行内 suggestion。"
+author: "AI PR Reviewer"
+
+branding:
+  icon: "check-circle"
+  color: "blue"
+
+inputs:
+  github_token:
+    description: "GitHub Token（用于读取 PR Diff 与发表审查评论）"
+    required: true
+    default: ${{ github.token }}
+  ai_provider:
+    description: "模型提供商: auto | gemini | openai"
+    required: false
+    default: "auto"
+  gemini_api_key:
+    description: "Google Gemini API Key"
+    required: false
+    default: ""
+  gemini_model:
+    description: "Gemini 模型名称（例如 gemini-2.5-pro, gemini-2.5-flash）"
+    required: false
+    default: ""
+  gemini_base_url:
+    description: "自定义 Gemini API Base URL（可选）"
+    required: false
+    default: ""
+  openai_api_key:
+    description: "OpenAI 或兼容接口（DeepSeek / OpenRouter 等）API Key"
+    required: false
+    default: ""
+  openai_base_url:
+    description: "OpenAI 兼容接口 Base URL（例如 https://api.deepseek.com/v1）"
+    required: false
+    default: ""
+  openai_model:
+    description: "OpenAI 兼容模型名称（例如 gpt-4.1, deepseek-chat）"
+    required: false
+    default: ""
+  config_path:
+    description: "调用方仓库中的自定义 TOML 配置文件路径（若不存在则使用内置默认配置）"
+    required: false
+    default: ".github/ai-reviewer/config.toml"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Run AI PR Reviewer
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        AI_PROVIDER: ${{ inputs.ai_provider }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        GEMINI_MODEL: ${{ inputs.gemini_model }}
+        GEMINI_BASE_URL: ${{ inputs.gemini_base_url }}
+        OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+        OPENAI_MODEL: ${{ inputs.openai_model }}
+        INPUT_CONFIG_PATH: ${{ inputs.config_path }}
+        ACTION_DEFAULT_CONFIG: ${{ github.action_path }}/.github/ai-reviewer/config.toml
+      run: |
+        CONFIG_FILE="$ACTION_DEFAULT_CONFIG"
+        if [ -n "$INPUT_CONFIG_PATH" ] && [ -f "$INPUT_CONFIG_PATH" ]; then
+          CONFIG_FILE="$INPUT_CONFIG_PATH"
+        fi
+        python3 "${{ github.action_path }}/.github/ai-reviewer/reviewer.py" --config "$CONFIG_FILE"

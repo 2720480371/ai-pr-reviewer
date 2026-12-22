@@ -1,0 +1,83 @@
+name: AI PR Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "目标 Pull Request 编号"
+        required: true
+        type: string
+      mode:
+        description: "审查模式 (full: 全量重审 | incremental: 增量审查 | auto: 自动判断)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - incremental
+          - auto
+      focus:
+        description: "（可选）本次特别关注的审查重点"
+        required: false
+        type: string
+
+# 同一 PR 快速连续推送多个提交时，自动取消旧任务，仅审查最新状态以节省 Token
+concurrency:
+  group: ai-pr-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.inputs.pr_number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  ai-review:
+    name: AI Pull Request Review
+    runs-on: ubuntu-latest
+    # 仅在 PR 自动事件、手动面板触发，或在 PR 评论区以 /review 开头时才分配 Runner
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request != null &&
+        (
+          startsWith(github.event.comment.body, '/review') ||
+          startsWith(github.event.comment.body, ' /review')
+        )
+      )
+
+    steps:
+      # 仅检出 .github 目录（大仓库秒级完成；且在 issue_comment 场景下始终检出默认分支受信脚本，不执行不可信 Fork 代码）
+      - name: Checkout reviewer scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            .github
+          sparse-checkout-cone-mode: true
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run AI PR Reviewer
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # --- 模型提供商配置（在仓库 Settings -> Secrets / Variables 中按需配置）---
+          # 1. Google Gemini（配置 GEMINI_API_KEY 即可启用）
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          # 2. OpenAI 或任意兼容接口（OpenAI / DeepSeek / OpenRouter / 硅基流动 / OneAPI 等）
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          # 3. 显式指定提供商（可选: auto | gemini | openai，留空默认 auto）
+          AI_PROVIDER: ${{ vars.AI_PROVIDER }}
+        run: python3 .github/ai-reviewer/reviewer.py --config .github/ai-reviewer/config.toml

@@ -1,0 +1,79 @@
+# AI PR Reviewer 配置文件
+# 将 .github/ 目录复制到你的目标仓库后，可根据项目需求自定义以下参数
+
+[provider]
+# 可选值: "auto" | "gemini" | "openai"
+# "auto" 会优先检测 GEMINI_API_KEY，若未配置则使用 OPENAI_API_KEY
+name = "auto"
+
+# 默认模型名称（也可通过环境变量 GEMINI_MODEL / OPENAI_MODEL 覆盖）
+gemini_model = "gemini-2.5-pro"
+openai_model = "gpt-4.1"
+
+# 生成温度与单次请求超时时间（秒）
+temperature = 0.2
+timeout_seconds = 120
+max_retries = 3
+
+[review]
+# 输出语言（例如 "简体中文"、"English"）
+language = "简体中文"
+
+# 单次审查最多分析的文件数与每个文件最大补丁字符数
+max_files = 25
+max_patch_chars_per_file = 12000
+# 每次请求大模型携带的最大总补丁字符数（超出时自动分批审查）
+max_batch_chars = 36000
+
+# 单次审查最多发表的行内评论数（按严重程度优先保留高价值意见，避免刷屏）
+max_inline_comments = 15
+
+# 最低汇报级别: "critical" | "warning" | "suggestion" | "nitpick"
+# 默认为 "suggestion"（过滤过于琐碎的 nitpick 格式挑刺，聚焦 Bug、安全、性能与可维护性）
+min_severity = "suggestion"
+
+# 是否对草稿 PR (Draft PR) 执行自动审查（评论 /review 手动触发不受此限制）
+review_draft_prs = false
+
+# 允许通过评论 "/review" 触发审查的用户角色
+allowed_trigger_associations = ["OWNER", "MEMBER", "COLLABORATOR"]
+
+# 忽略不审查的文件路径通配符（支持 glob 匹配）
+ignore_patterns = [
+  "*.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lockb",
+  "Cargo.lock",
+  "poetry.lock",
+  "uv.lock",
+  "go.sum",
+  "*.min.js",
+  "*.min.css",
+  "*.map",
+  "*.snap",
+  "*.svg",
+  "*.png",
+  "*.jpg",
+  "*.jpeg",
+  "*.gif",
+  "*.ico",
+  "*.pdf",
+  "*.woff*",
+  "*.pb.go",
+  "*_generated.*",
+  "*.gen.*",
+  "dist/**",
+  "build/**",
+  "vendor/**",
+  "node_modules/**",
+  "__pycache__/**",
+]
+
+# 项目专属自定义审查规范（可在此补充团队技术栈约定、安全红线或架构规范）
+custom_instructions = """
+1. 重点关注潜在的空指针/异常未捕获、并发竞态、SQL/命令注入、越权访问、资源泄漏与边界条件错误。
+2. 除非严重影响可读性，否则不要对纯代码缩进、换行或已有 Linter 负责的风格问题发表评论。
+3. 当可以给出确定、可直接替换原代码的修复方案时，优先提供 suggestion 代码块，确保替换后语法完整、缩进一致。
+"""
