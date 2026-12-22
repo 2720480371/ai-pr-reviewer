@@ -242,6 +242,11 @@ def run_deterministic_guardrails(
             ):
                 report.unrequested_markdown_files.append(pf.filename)
 
+        # Do not scan reviewer guardrail config files against their own forbidden regex definitions
+        norm_path = pf.filename.lstrip("./")
+        if norm_path in (".github/ai-reviewer.toml", ".github/ai-reviewer/config.toml"):
+            continue
+
         # Do not run anti-slop code patterns on test files unless rule explicitly targets tests
         in_test = is_test_file(pf.filename)
 
