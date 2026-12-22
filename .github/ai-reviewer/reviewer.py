@@ -656,19 +656,26 @@ def maybe_load_remote_repo_config(
     gh: GitHubClient,
     config: dict[str, Any],
     base_ref: str,
+    head_sha: str,
+    is_fork_pr: bool,
     local_override_loaded: bool,
 ) -> None:
-    """Fetch `.github/ai-reviewer.toml` from target repo's base branch if not checked out locally."""
+    """Fetch `.github/ai-reviewer.toml` via API (from head on internal PRs, base on fork PRs)."""
     if local_override_loaded or not hasattr(gh, "get_file_text"):
         return
-    try:
-        remote_toml = gh.get_file_text(".github/ai-reviewer.toml", ref=base_ref or None)
-        if remote_toml:
-            parsed = tomllib.loads(remote_toml)
-            merge_toml_dict(config, parsed, allow_verify_command=False)
-            print("[INFO] 已通过 GitHub API 加载目标仓库专属配置 .github/ai-reviewer.toml")
-    except Exception as exc:
-        print(f"[WARN] 读取远端 .github/ai-reviewer.toml 失败，使用默认配置: {exc}")
+    refs_to_try = [base_ref] if is_fork_pr else [r for r in (head_sha, base_ref) if r]
+    for ref in refs_to_try:
+        try:
+            remote_toml = gh.get_file_text(".github/ai-reviewer.toml", ref=ref or None)
+            if remote_toml:
+                parsed = tomllib.loads(remote_toml)
+                merge_toml_dict(config, parsed, allow_verify_command=False)
+                print(
+                    f"[INFO] 已通过 GitHub API 加载仓库专属配置 .github/ai-reviewer.toml (ref={ref[:7] if len(ref) == 40 else ref})"
+                )
+                return
+        except Exception as exc:
+            print(f"[WARN] 读取远端 .github/ai-reviewer.toml (ref={ref}) 失败: {exc}")
 
 
 def run_review(
@@ -707,6 +714,8 @@ def run_review(
         gh=gh,
         config=config,
         base_ref=base_ref,
+        head_sha=head_sha,
+        is_fork_pr=is_fork_pr,
         local_override_loaded=local_override_loaded,
     )
     # Re-resolve LLM config in case `.github/ai-reviewer.toml` overrode model names
