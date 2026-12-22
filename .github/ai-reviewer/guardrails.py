@@ -243,7 +243,7 @@ def run_deterministic_guardrails(
                 report.unrequested_markdown_files.append(pf.filename)
 
         # Do not scan reviewer guardrail config files against their own forbidden regex definitions
-        norm_path = pf.filename.lstrip("./")
+        norm_path = pf.filename.removeprefix("./").lstrip("/")
         if norm_path in (".github/ai-reviewer.toml", ".github/ai-reviewer/config.toml"):
             continue
 

@@ -107,6 +107,31 @@ class TestPotetoGuardrails(unittest.TestCase):
             any("no-ignored-commit" in x["title"] for x in report.deterministic_issues)
         )
 
+    def test_reviewer_toml_does_not_self_trigger(self) -> None:
+        toml_file = parse_patch(
+            ".github/ai-reviewer.toml",
+            '@@ -0,0 +1,2 @@\n+pattern = "sub2api管理员密钥.txt"\n',
+            status="added",
+            additions=1,
+            deletions=0,
+        )
+        cfg = {
+            "enable_builtin_rules": True,
+            "forbidden_patterns": [
+                {
+                    "id": "secret-file-ref",
+                    "glob": "*",
+                    "pattern": r"sub2api管理员密钥\.txt",
+                    "severity": "critical",
+                    "category": "security",
+                    "title": "禁止引用密钥文件",
+                    "message": "敏感路径",
+                }
+            ],
+        }
+        report = run_deterministic_guardrails([toml_file], cfg)
+        self.assertEqual(report.deterministic_issues, [])
+
 
 if __name__ == "__main__":
     unittest.main()
